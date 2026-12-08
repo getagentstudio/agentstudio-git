@@ -140,6 +140,10 @@ struct GitWorktreeForkContractTests {
         }
         #expect(decodedReport.skippedEntries.map(\.relativePath) == ["run/agent.sock"])
         #expect(decodedReport.normalizedEntries.map(\.relativePath) == ["bin/tool", "shared/data"])
+        let standalone = try sortedEncoder().encode(report)
+        #expect(try JSONDecoder().decode(GitWorktreeMaterializationReport.self, from: standalone) == report)
+        #expect(try #require(jsonText(standalone)).contains(#""ignoredExcludedCount":42"#))
+        #expect(!(try #require(jsonText(standalone))).contains(#""ignoredPrunedSubtrees""#))
     }
 
     @Test("pruned ignored subtrees round-trip with a null count and reject contradictory wire shapes")
@@ -156,6 +160,12 @@ struct GitWorktreeForkContractTests {
         #expect(json.contains(#""ignoredExcludedCount":null"#))
         #expect(json.contains(#""ignoredPrunedSubtrees":["tmp/cache","tmp/generated"]"#))
         #expect(try JSONDecoder().decode(GitWorktreeMaterializationResult.self, from: encoded) == .copyOnWrite(report))
+        let standalone = try sortedEncoder().encode(report)
+        #expect(try JSONDecoder().decode(GitWorktreeMaterializationReport.self, from: standalone) == report)
+        #expect(try #require(jsonText(standalone)).contains(#""ignoredExcludedCount":null"#))
+        let omittedRoots = json.replacingOccurrences(
+            of: #","ignoredPrunedSubtrees":["tmp/cache","tmp/generated"]"#, with: "")
+        #expect(omittedRoots != json)
         for badJSON in [
             json.replacingOccurrences(of: #""ignoredExcludedCount":null"#, with: #""ignoredExcludedCount":0"#),
             json.replacingOccurrences(
@@ -167,12 +177,30 @@ struct GitWorktreeForkContractTests {
             json.replacingOccurrences(
                 of: #""ignoredPrunedSubtrees":["tmp/cache","tmp/generated"]"#,
                 with: #""ignoredPrunedSubtrees":["../cache"]"#),
-            json.replacingOccurrences(of: #""ignoredPrunedSubtrees":["tmp/cache","tmp/generated"]"#, with: ""),
+            json.replacingOccurrences(
+                of: #""ignoredPrunedSubtrees":["tmp/cache","tmp/generated"]"#,
+                with: #""ignoredPrunedSubtrees":["a","a-other","a/child"]"#),
+            omittedRoots,
         ] {
+            let badData = Data(badJSON.utf8)
+            _ = try JSONSerialization.jsonObject(with: badData)
             #expect(throws: DecodingError.self) {
-                _ = try JSONDecoder().decode(GitWorktreeMaterializationResult.self, from: Data(badJSON.utf8))
+                _ = try JSONDecoder().decode(GitWorktreeMaterializationResult.self, from: badData)
             }
         }
+        let resetReport = GitWorktreeMaterializationReport(
+            clonedRegularFileCount: 1, createdDirectoryCount: 1, recreatedSymbolicLinkCount: 0,
+            preservedHardLinkCount: 0, preservedGitRepositoryCount: 0, recreatedFIFOCount: 0,
+            logicalRegularFileBytes: 4, skippedEntries: [], normalizedEntries: [], ignoredIncludedPatterns: [],
+            ignoredExcludedCount: nil, ignoredPrunedSubtrees: ["tmp/cache", "tmp/generated"],
+            nestedWorktreesSkipped: [], sourceState: .reset, submodulesNotAtStart: [],
+            largeFiles: GitLargeFileFill(materializedCount: 0, missing: [], residuePaths: [], scan: .complete))
+        let resetEncoded = try sortedEncoder().encode(resetReport)
+        #expect(try JSONDecoder().decode(GitWorktreeMaterializationReport.self, from: resetEncoded) == resetReport)
+        let taggedReset = try sortedEncoder().encode(GitWorktreeMaterializationResult.copyOnWrite(resetReport))
+        #expect(
+            try JSONDecoder().decode(GitWorktreeMaterializationResult.self, from: taggedReset)
+                == .copyOnWrite(resetReport))
     }
 
     @Test("a reset report carries its source state, submodules not at the start, and its fill")
@@ -206,6 +234,10 @@ struct GitWorktreeForkContractTests {
 
         // Assert
         #expect(decoded == .copyOnWrite(report))
+        let standalone = try sortedEncoder().encode(report)
+        #expect(try JSONDecoder().decode(GitWorktreeMaterializationReport.self, from: standalone) == report)
+        #expect(try #require(jsonText(standalone)).contains(#""ignoredExcludedCount":0"#))
+        #expect(!(try #require(jsonText(standalone))).contains(#""ignoredPrunedSubtrees""#))
         #expect(
             jsonText(encoded)
                 == "{" + base

@@ -176,15 +176,21 @@ public struct GitWorktreeMaterializationReport: Codable, Equatable, Hashable, Se
             guard let count else { return false }
             return count >= 0
         }
-        return count == nil && prunedRoots == prunedRoots.sorted()
-            && Set(prunedRoots).count == prunedRoots.count
-            && prunedRoots.allSatisfy { path in
+        let rootSet = Set(prunedRoots)
+        guard count == nil, prunedRoots == prunedRoots.sorted(), rootSet.count == prunedRoots.count,
+            prunedRoots.allSatisfy({ path in
                 let components = path.split(separator: "/", omittingEmptySubsequences: false)
                 return !components.isEmpty
                     && components.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && $0 != ".git" }
+            })
+        else { return false }
+        for path in prunedRoots {
+            var parent = path[...]
+            while let slash = parent.lastIndex(of: "/") {
+                parent = parent[..<slash]
+                if rootSet.contains(String(parent)) { return false }
             }
-            && !prunedRoots.indices.dropFirst().contains { index in
-                prunedRoots[index].hasPrefix(prunedRoots[index - 1] + "/")
-            }
+        }
+        return true
     }
 }

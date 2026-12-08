@@ -13,6 +13,9 @@ struct GitWorktreeForkCopyRulesIntegrationTests {
         try fixture.write(".gitignore", "cache/\n")
         try fixture.git.run("add", ".gitignore")
         try fixture.git.run("commit", "-qm", "ignore cache")
+        try fixture.write("HEAD", "ordinary root marker\n")
+        try fixture.write("objects/marker", "ordinary objects\n")
+        try fixture.write("refs/marker", "ordinary refs\n")
         for entry in 0..<200 {
             try fixture.write("cache/entry-\(entry).txt", "ignored\n")
         }
@@ -20,15 +23,23 @@ struct GitWorktreeForkCopyRulesIntegrationTests {
         let cancellation = WorktreeForkCancellation()
         let planner = WorktreeForkPlanner(
             runtime: .shared, hostFacts: .live, cancellation: cancellation)
-        let prepared = try planner.plan(planner.preflight(fixture.request(copyRules: rules)))
+        let preflight = try planner.preflight(fixture.request(copyRules: rules))
+        let prepared = try planner.plan(preflight)
         defer { close(prepared.sourceRootDescriptor) }
+        let walked = try WorktreeForkIgnoredSubtreePruner(cancellation: cancellation).walk(
+            sourceRootDescriptor: prepared.sourceRootDescriptor,
+            sourceRoot: preflight.sourceRoot,
+            sourceGitDirectory: preflight.gitCapture.sourceGitDirectory,
+            capturedHead: preflight.gitCapture.capturedHead,
+            copyRules: rules)
 
         let result = try await LibGit2AgentStudioGitLocalClient().forkWorktree(
             fixture.request(copyRules: rules))
 
         #expect(prepared.plan.ignoredPrunedSubtrees == ["cache"])
-        #expect(!prepared.plan.filesystem.directories.contains { $0.relativePath == "cache" })
-        #expect(!prepared.plan.filesystem.allPlannedLeaves.contains { $0.relativePath.hasPrefix("cache/") })
+        #expect(walked.ignoredPrunedSubtrees == ["cache"])
+        #expect(!walked.filesystem.directories.contains { $0.relativePath == "cache" })
+        #expect(!walked.filesystem.allPlannedLeaves.contains { $0.relativePath.hasPrefix("cache/") })
         #expect(!GitWorktreeForkFileProbe.exists(fixture.destination().appending(path: "cache")))
         guard case .copyOnWrite(let report) = result.materialization else {
             Issue.record("expected copy-on-write report")
@@ -43,34 +54,47 @@ struct GitWorktreeForkCopyRulesIntegrationTests {
         let fixture = try GitWorktreeForkFixture.make(prefix: "agentstudio-git-fork-tracked-island")
         defer { fixture.remove() }
         try fixture.write(".gitignore", "/tmp/\n")
-        try fixture.write("tmp/keep.txt", "tracked bytes\n")
+        try fixture.write("tmp/sub/keep.txt", "tracked bytes\n")
         try fixture.git.run("add", ".gitignore")
-        try fixture.git.run("add", "-f", "tmp/keep.txt")
+        try fixture.git.run("add", "-f", "tmp/sub/keep.txt")
         try fixture.git.run("commit", "-qm", "track island")
         for entry in 0..<200 {
             try fixture.write("tmp/cache/entry-\(entry).txt", "ignored\n")
+            try fixture.write("tmp/sub/dead/entry-\(entry).txt", "ignored\n")
         }
         let rules = GitWorktreeCopyRules(ignoredPaths: .copyMatching([]))
         let cancellation = WorktreeForkCancellation()
         let planner = WorktreeForkPlanner(runtime: .shared, hostFacts: .live, cancellation: cancellation)
-        let prepared = try planner.plan(planner.preflight(fixture.request(copyRules: rules)))
+        let preflight = try planner.preflight(fixture.request(copyRules: rules))
+        let prepared = try planner.plan(preflight)
         defer { close(prepared.sourceRootDescriptor) }
+        let walked = try WorktreeForkIgnoredSubtreePruner(cancellation: cancellation).walk(
+            sourceRootDescriptor: prepared.sourceRootDescriptor,
+            sourceRoot: preflight.sourceRoot,
+            sourceGitDirectory: preflight.gitCapture.sourceGitDirectory,
+            capturedHead: preflight.gitCapture.capturedHead,
+            copyRules: rules)
 
         let result = try await LibGit2AgentStudioGitLocalClient().forkWorktree(fixture.request(copyRules: rules))
 
-        #expect(prepared.plan.ignoredPrunedSubtrees == ["tmp/cache"])
-        #expect(prepared.plan.filesystem.directories.contains { $0.relativePath == "tmp" })
-        #expect(!prepared.plan.filesystem.directories.contains { $0.relativePath == "tmp/cache" })
-        #expect(!prepared.plan.filesystem.allPlannedLeaves.contains { $0.relativePath.hasPrefix("tmp/cache/") })
+        #expect(prepared.plan.ignoredPrunedSubtrees == ["tmp/cache", "tmp/sub/dead"])
+        #expect(walked.ignoredPrunedSubtrees == ["tmp/cache", "tmp/sub/dead"])
+        #expect(walked.filesystem.directories.contains { $0.relativePath == "tmp/sub" })
+        #expect(!walked.filesystem.directories.contains { $0.relativePath == "tmp/cache" })
+        #expect(!walked.filesystem.directories.contains { $0.relativePath == "tmp/sub/dead" })
+        #expect(walked.filesystem.allPlannedLeaves.contains { $0.relativePath == "tmp/sub/keep.txt" })
+        #expect(!walked.filesystem.allPlannedLeaves.contains { $0.relativePath.hasPrefix("tmp/cache/") })
+        #expect(!walked.filesystem.allPlannedLeaves.contains { $0.relativePath.hasPrefix("tmp/sub/dead/") })
         #expect(
-            try String(contentsOf: fixture.destination().appending(path: "tmp/keep.txt"), encoding: .utf8)
+            try String(contentsOf: fixture.destination().appending(path: "tmp/sub/keep.txt"), encoding: .utf8)
                 == "tracked bytes\n")
         #expect(!GitWorktreeForkFileProbe.exists(fixture.destination().appending(path: "tmp/cache")))
+        #expect(!GitWorktreeForkFileProbe.exists(fixture.destination().appending(path: "tmp/sub/dead")))
         guard case .copyOnWrite(let report) = result.materialization else {
             Issue.record("expected copy-on-write report")
             return
         }
-        #expect(report.ignoredPrunedSubtrees == ["tmp/cache"])
+        #expect(report.ignoredPrunedSubtrees == ["tmp/cache", "tmp/sub/dead"])
         #expect(report.ignoredExcludedCount == nil)
     }
 

@@ -88,7 +88,8 @@ struct WorktreeForkSourceWalker: Sendable {
             walked.directories.append(
                 WorktreeForkPlannedDirectory(relativePath: directoryRelativePath, identity: listing.identity))
             let containsGitEntry = !directoryRelativePath.isEmpty && listing.entries.contains { $0.name == ".git" }
-            let looksLikeGitDirectory = !plainContent && Self.looksLikeGitDirectory(listing.entries)
+            let looksLikeGitDirectory =
+                !plainContent && !directoryRelativePath.isEmpty && Self.looksLikeGitDirectory(listing.entries)
             if looksLikeGitDirectory {
                 walked.gitDirectoryCandidatePaths.append(directoryRelativePath)
             }
