@@ -22,6 +22,7 @@ struct WorktreeForkPlan: Sendable {
     let filesystem: WorktreeForkFilesystemPlan
     let ignoredIncludedPatterns: [String]
     let ignoredExcludedCount: Int
+    let ignoredPrunedSubtrees: [String]
     let nestedWorktreesSkipped: [String]
     let changesOnly: WorktreeForkChangesOnlyPlan?
     let gitTopology: WorktreeForkGitTopology

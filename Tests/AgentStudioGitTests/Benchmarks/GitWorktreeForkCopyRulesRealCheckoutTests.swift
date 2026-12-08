@@ -67,7 +67,7 @@ struct GitWorktreeForkCopyRulesRealCheckoutTests {
             )
             print(
                 "COPY_RULES_REAL \(label) wall=\(elapsed) clonedFiles=\(report.clonedRegularFileCount) "
-                    + "ignoredExcluded=\(report.ignoredExcludedCount) included=\(report.ignoredIncludedPatterns) nestedSkipped=\(report.nestedWorktreesSkipped)"
+                    + "ignoredExcluded=\(String(describing: report.ignoredExcludedCount)) included=\(report.ignoredIncludedPatterns) nestedSkipped=\(report.nestedWorktreesSkipped)"
             )
         }
         // Other live worktrees can commit during this proof. Compare membership, while checking this

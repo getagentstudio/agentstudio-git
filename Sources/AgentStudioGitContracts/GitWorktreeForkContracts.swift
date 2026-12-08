@@ -125,6 +125,7 @@ extension GitWorktreeMaterializationResult: Codable {
         case normalizedEntries
         case ignoredIncludedPatterns
         case ignoredExcludedCount
+        case ignoredPrunedSubtrees
         case nestedWorktreesSkipped
         case sourceState
         case submodulesNotAtStart
@@ -151,6 +152,9 @@ extension GitWorktreeMaterializationResult: Codable {
             ]
             if container.contains(.largeFiles) {
                 expectedKeys.insert(.largeFiles)
+            }
+            if container.contains(.ignoredPrunedSubtrees) {
+                expectedKeys.insert(.ignoredPrunedSubtrees)
             }
             guard Set(container.allKeys) == expectedKeys else {
                 throw Self.invalidPayload(decoder)
@@ -184,6 +188,18 @@ extension GitWorktreeMaterializationResult: Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
         case .copyOnWrite(let report):
+            guard
+                GitWorktreeMaterializationReport.validIgnoredExclusion(
+                    count: report.ignoredExcludedCount, prunedRoots: report.ignoredPrunedSubtrees
+                )
+            else {
+                throw EncodingError.invalidValue(
+                    report,
+                    EncodingError.Context(
+                        codingPath: encoder.codingPath,
+                        debugDescription: "ignored exclusion count and pruned roots disagree"
+                    ))
+            }
             try container.encode(Kind.copyOnWrite, forKey: .kind)
             try container.encode(report.clonedRegularFileCount, forKey: .clonedRegularFileCount)
             try container.encode(report.createdDirectoryCount, forKey: .createdDirectoryCount)
@@ -196,6 +212,9 @@ extension GitWorktreeMaterializationResult: Codable {
             try container.encode(report.normalizedEntries, forKey: .normalizedEntries)
             try container.encode(report.ignoredIncludedPatterns, forKey: .ignoredIncludedPatterns)
             try container.encode(report.ignoredExcludedCount, forKey: .ignoredExcludedCount)
+            if !report.ignoredPrunedSubtrees.isEmpty {
+                try container.encode(report.ignoredPrunedSubtrees, forKey: .ignoredPrunedSubtrees)
+            }
             try container.encode(report.nestedWorktreesSkipped, forKey: .nestedWorktreesSkipped)
             try container.encode(report.sourceState, forKey: .sourceState)
             try container.encode(report.submodulesNotAtStart, forKey: .submodulesNotAtStart)
@@ -275,129 +294,6 @@ public struct GitChangesOnlyMaterializationReport: Codable, Equatable, Hashable,
         try container.encode(largeFiles, forKey: .largeFiles)
     }
 
-}
-
-/// What a successful fork created, plus the entries it intentionally did not reproduce exactly.
-/// A skipped entry has no destination node; a normalized entry exists with reported metadata loss.
-public struct GitWorktreeMaterializationReport: Codable, Equatable, Hashable, Sendable {
-    public let clonedRegularFileCount: Int
-    public let createdDirectoryCount: Int
-    public let recreatedSymbolicLinkCount: Int
-    /// Destination paths realized as hard links to an already-cloned member of the same source inode group.
-    public let preservedHardLinkCount: Int
-    /// Initialized submodules given destination-owned administration. An independent repository inside the
-    /// tree is copied with the ordinary content and not counted here.
-    public let preservedGitRepositoryCount: Int
-    public let recreatedFIFOCount: Int
-    public let logicalRegularFileBytes: Int64
-    public let skippedEntries: [GitWorktreeMaterializationSkippedEntry]
-    public let normalizedEntries: [GitWorktreeMaterializationNormalizedEntry]
-    public let ignoredIncludedPatterns: [String]
-    /// Number of excluded walked paths, including directories and hard-link members, excluding sockets.
-    public let ignoredExcludedCount: Int
-    public let nestedWorktreesSkipped: [String]
-    public let sourceState: GitForkSourceState
-    /// Submodules the start has whose copied checkout is not at the start's commit: at another commit, or not
-    /// initialized (new at the start). Their checkouts are left as copied. Always empty for an as-is copy.
-    public let submodulesNotAtStart: [String]
-    /// The local-store fill of the start's Git LFS pointers. Present exactly for a reset copy.
-    public let largeFiles: GitLargeFileFill?
-
-    public init(
-        clonedRegularFileCount: Int,
-        createdDirectoryCount: Int,
-        recreatedSymbolicLinkCount: Int,
-        preservedHardLinkCount: Int,
-        preservedGitRepositoryCount: Int,
-        recreatedFIFOCount: Int,
-        logicalRegularFileBytes: Int64,
-        skippedEntries: [GitWorktreeMaterializationSkippedEntry],
-        normalizedEntries: [GitWorktreeMaterializationNormalizedEntry],
-        ignoredIncludedPatterns: [String],
-        ignoredExcludedCount: Int,
-        nestedWorktreesSkipped: [String],
-        sourceState: GitForkSourceState,
-        submodulesNotAtStart: [String],
-        largeFiles: GitLargeFileFill?
-    ) {
-        self.clonedRegularFileCount = clonedRegularFileCount
-        self.createdDirectoryCount = createdDirectoryCount
-        self.recreatedSymbolicLinkCount = recreatedSymbolicLinkCount
-        self.preservedHardLinkCount = preservedHardLinkCount
-        self.preservedGitRepositoryCount = preservedGitRepositoryCount
-        self.recreatedFIFOCount = recreatedFIFOCount
-        self.logicalRegularFileBytes = logicalRegularFileBytes
-        self.skippedEntries = skippedEntries
-        self.normalizedEntries = normalizedEntries
-        self.ignoredIncludedPatterns = ignoredIncludedPatterns
-        self.ignoredExcludedCount = ignoredExcludedCount
-        self.nestedWorktreesSkipped = nestedWorktreesSkipped
-        self.sourceState = sourceState
-        self.submodulesNotAtStart = submodulesNotAtStart
-        self.largeFiles = largeFiles
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case clonedRegularFileCount
-        case createdDirectoryCount
-        case recreatedSymbolicLinkCount
-        case preservedHardLinkCount
-        case preservedGitRepositoryCount
-        case recreatedFIFOCount
-        case logicalRegularFileBytes
-        case skippedEntries
-        case normalizedEntries
-        case ignoredIncludedPatterns
-        case ignoredExcludedCount
-        case nestedWorktreesSkipped
-        case sourceState
-        case submodulesNotAtStart
-        case largeFiles
-    }
-
-    /// An as-is copy reports no submodule drift and no fill; a reset copy always reports its fill.
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let sourceState = try container.decode(GitForkSourceState.self, forKey: .sourceState)
-        let submodulesNotAtStart = try container.decode([String].self, forKey: .submodulesNotAtStart)
-        let largeFiles = try container.decodeIfPresent(GitLargeFileFill.self, forKey: .largeFiles)
-        switch sourceState {
-        case .asIs:
-            guard submodulesNotAtStart.isEmpty, largeFiles == nil else {
-                throw DecodingError.dataCorrupted(
-                    DecodingError.Context(
-                        codingPath: decoder.codingPath,
-                        debugDescription: "an as-is copy carries no submodule drift or large-file fill"
-                    ))
-            }
-        case .reset:
-            guard largeFiles != nil else {
-                throw DecodingError.dataCorrupted(
-                    DecodingError.Context(
-                        codingPath: decoder.codingPath, debugDescription: "a reset copy carries its large-file fill"
-                    ))
-            }
-        }
-        self.init(
-            clonedRegularFileCount: try container.decode(Int.self, forKey: .clonedRegularFileCount),
-            createdDirectoryCount: try container.decode(Int.self, forKey: .createdDirectoryCount),
-            recreatedSymbolicLinkCount: try container.decode(Int.self, forKey: .recreatedSymbolicLinkCount),
-            preservedHardLinkCount: try container.decode(Int.self, forKey: .preservedHardLinkCount),
-            preservedGitRepositoryCount: try container.decode(Int.self, forKey: .preservedGitRepositoryCount),
-            recreatedFIFOCount: try container.decode(Int.self, forKey: .recreatedFIFOCount),
-            logicalRegularFileBytes: try container.decode(Int64.self, forKey: .logicalRegularFileBytes),
-            skippedEntries: try container.decode(
-                [GitWorktreeMaterializationSkippedEntry].self, forKey: .skippedEntries),
-            normalizedEntries: try container.decode(
-                [GitWorktreeMaterializationNormalizedEntry].self, forKey: .normalizedEntries),
-            ignoredIncludedPatterns: try container.decode([String].self, forKey: .ignoredIncludedPatterns),
-            ignoredExcludedCount: try container.decode(Int.self, forKey: .ignoredExcludedCount),
-            nestedWorktreesSkipped: try container.decode([String].self, forKey: .nestedWorktreesSkipped),
-            sourceState: sourceState,
-            submodulesNotAtStart: submodulesNotAtStart,
-            largeFiles: largeFiles
-        )
-    }
 }
 
 /// Whether a copy-on-write fork kept its source exactly as it was or reset it to another start.

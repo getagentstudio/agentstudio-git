@@ -2,8 +2,21 @@ import AgentStudioGitContracts
 import Darwin
 import Foundation
 
-/// Iterative, descriptor-relative classification of the source tree. Every source-root child is planned
-/// except the exact root `.git` entry; inclusion does not depend on Git tracked or ignored status. A nested
+struct WorktreeForkSourceWalk: Sendable {
+    let filesystem: WorktreeForkFilesystemPlan
+    let ignoredPrunedSubtrees: [String]
+}
+
+struct WorktreeForkDirectoryPruningDecision {
+    let ignored: Bool
+    let prune: Bool
+    let suppressDescendantPruning: Bool
+
+    static let keep = Self(ignored: false, prune: false, suppressDescendantPruning: false)
+}
+
+/// Iterative, descriptor-relative classification of the source tree. The ordinary walk plans every
+/// source-root child except the exact root `.git`; an optional planner policy can prune ignored directories. A nested
 /// `.git` entry is recorded, not entered; once the planner knows it belongs to an independent repository,
 /// `walkPlainGitEntries` plans it like any other content.
 struct WorktreeForkSourceWalker: Sendable {
@@ -14,10 +27,21 @@ struct WorktreeForkSourceWalker: Sendable {
     /// Walks under the thread-scoped deny-materialization policy: listing a dataless directory without it
     /// would download that listing.
     func walk(sourceRootDescriptor: Int32) throws(GitWorktreeForkError) -> WorktreeForkFilesystemPlan {
+        try walkPruningIgnoredDirectories(sourceRootDescriptor: sourceRootDescriptor) { _, _ in .keep }.filesystem
+    }
+
+    /// The caller supplies Git policy for eligible directories; descriptor traversal remains policy-free.
+    func walkPruningIgnoredDirectories(
+        sourceRootDescriptor: Int32,
+        pruningDecision: (String, Bool) -> WorktreeForkDirectoryPruningDecision
+    ) throws(GitWorktreeForkError) -> WorktreeForkSourceWalk {
         try WorktreeForkDatalessPolicy.withMaterializationDenied(reportPath: ".") { () throws(GitWorktreeForkError) in
             var walked = WorktreeForkWalkedEntries()
-            try walkDirectories(from: [""], rootDescriptor: sourceRootDescriptor, plainContent: false, into: &walked)
-            return walked.filesystemPlan()
+            try walkDirectories(
+                from: [""], rootDescriptor: sourceRootDescriptor, plainContent: false,
+                pruningDecision: pruningDecision, into: &walked)
+            return WorktreeForkSourceWalk(
+                filesystem: walked.filesystemPlan(), ignoredPrunedSubtrees: walked.ignoredPrunedSubtrees.sorted())
         }
     }
 
@@ -41,7 +65,8 @@ struct WorktreeForkSourceWalker: Sendable {
                     leaves: &leaves, childDirectories: &childDirectories, into: &walked)
                 walked.leafBatches.append(contentsOf: batches(of: leaves, in: parentPath))
                 try walkDirectories(
-                    from: childDirectories, rootDescriptor: rootDescriptor, plainContent: true, into: &walked)
+                    from: childDirectories, rootDescriptor: rootDescriptor, plainContent: true,
+                    pruningDecision: { _, _ in .keep }, into: &walked)
             }
             return walked.filesystemPlan()
         }
@@ -53,20 +78,26 @@ struct WorktreeForkSourceWalker: Sendable {
         from startPaths: [String],
         rootDescriptor: Int32,
         plainContent: Bool,
+        pruningDecision: (String, Bool) -> WorktreeForkDirectoryPruningDecision,
         into walked: inout WorktreeForkWalkedEntries
     ) throws(GitWorktreeForkError) {
-        var pendingDirectories = Array(startPaths.reversed())
-        while let directoryRelativePath = pendingDirectories.popLast() {
+        var pendingDirectories = Array(startPaths.reversed()).map { ($0, false, true) }
+        while let (directoryRelativePath, inheritedIgnored, pruningAllowed) = pendingDirectories.popLast() {
             try cancellation.throwIfCancelled()
             let listing = try listDirectory(rootDescriptor, relativePath: directoryRelativePath)
             walked.directories.append(
                 WorktreeForkPlannedDirectory(relativePath: directoryRelativePath, identity: listing.identity))
-            if !plainContent, !directoryRelativePath.isEmpty, Self.looksLikeGitDirectory(listing.entries) {
+            let containsGitEntry = !directoryRelativePath.isEmpty && listing.entries.contains { $0.name == ".git" }
+            let looksLikeGitDirectory =
+                !plainContent && !directoryRelativePath.isEmpty && Self.looksLikeGitDirectory(listing.entries)
+            if looksLikeGitDirectory {
                 walked.gitDirectoryCandidatePaths.append(directoryRelativePath)
             }
 
             var leaves: [WorktreeForkPlannedLeaf] = []
             var childDirectories: [String] = []
+            var ignoredChildDirectories: [String: Bool] = [:]
+            var protectedChildDirectories: Set<String> = []
             for entry in listing.entries {
                 let relativePath = WorktreeForkDescriptors.joined(directoryRelativePath, entry.name)
                 if !plainContent, entry.name == ".git" {
@@ -75,13 +106,60 @@ struct WorktreeForkSourceWalker: Sendable {
                     }
                     continue
                 }
+                if !plainContent, pruningAllowed, !containsGitEntry, !looksLikeGitDirectory,
+                    directoryRelativePath.isEmpty || inheritedIgnored,
+                    WorktreeForkEntryKind(mode: entry.info.st_mode) == .directory,
+                    entry.info.st_flags & UInt32(SF_DATALESS) == 0
+                {
+                    let decision = pruningDecision(relativePath, inheritedIgnored)
+                    if decision.ignored {
+                        ignoredChildDirectories[relativePath] = true
+                    }
+                    if decision.suppressDescendantPruning {
+                        protectedChildDirectories.insert(relativePath)
+                    }
+                    if decision.prune && !hasGitRootMarker(rootDescriptor, relativePath: relativePath) {
+                        walked.ignoredPrunedSubtrees.append(relativePath)
+                        continue
+                    }
+                }
                 try plan(
                     entry, relativePath: relativePath, leaves: &leaves, childDirectories: &childDirectories,
                     into: &walked)
             }
             walked.leafBatches.append(contentsOf: batches(of: leaves, in: directoryRelativePath))
-            pendingDirectories.append(contentsOf: childDirectories.reversed())
+            pendingDirectories.append(
+                contentsOf: childDirectories.reversed().map {
+                    (
+                        $0, ignoredChildDirectories[$0] == true,
+                        pruningAllowed && !containsGitEntry && !looksLikeGitDirectory
+                            && !protectedChildDirectories.contains($0)
+                    )
+                })
         }
+    }
+
+    /// A narrow descriptor-relative probe protects independent repositories without enumerating cache content.
+    /// Probe failure is conservative: the ordinary walk will report the actual access error if one exists.
+    private func hasGitRootMarker(_ rootDescriptor: Int32, relativePath: String) -> Bool {
+        guard
+            case .success(let directory) = WorktreeForkDescriptors.openDirectory(
+                beneath: rootDescriptor, relativePath: relativePath)
+        else { return true }
+        defer { close(directory) }
+        switch WorktreeForkDescriptors.statEntry(in: directory, name: ".git") {
+        case .success: return true
+        case .failure(let failure) where failure.code == ENOENT: break
+        case .failure: return true
+        }
+        for name in ["HEAD", "objects", "refs"] {
+            switch WorktreeForkDescriptors.statEntry(in: directory, name: name) {
+            case .success: return true
+            case .failure(let failure) where failure.code == ENOENT: continue
+            case .failure: return true
+            }
+        }
+        return false
     }
 
     private func plan(
@@ -281,6 +359,7 @@ private struct WorktreeForkWalkedEntries {
     var nestedGitEntryPaths: [String] = []
     var gitDirectoryCandidatePaths: [String] = []
     var regularFilePathsByIdentity: [WorktreeForkEntryIdentity: [String]] = [:]
+    var ignoredPrunedSubtrees: [String] = []
 
     func filesystemPlan() -> WorktreeForkFilesystemPlan {
         let hardLinkGroups = hardLinkGroups()

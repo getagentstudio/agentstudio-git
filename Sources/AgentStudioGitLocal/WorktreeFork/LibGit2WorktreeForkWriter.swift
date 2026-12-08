@@ -464,7 +464,8 @@ struct LibGit2WorktreeForkWriter: Sendable {
                 ($0.relativePath, $0.attribute.rawValue) < ($1.relativePath, $1.attribute.rawValue)
             },
             ignoredIncludedPatterns: plan.ignoredIncludedPatterns,
-            ignoredExcludedCount: plan.ignoredExcludedCount,
+            ignoredExcludedCount: plan.ignoredPrunedSubtrees.isEmpty ? plan.ignoredExcludedCount : nil,
+            ignoredPrunedSubtrees: plan.ignoredPrunedSubtrees,
             nestedWorktreesSkipped: plan.nestedWorktreesSkipped,
             sourceState: plan.resetsToStart ? .reset : .asIs,
             submodulesNotAtStart: submodulesNotAtStart,

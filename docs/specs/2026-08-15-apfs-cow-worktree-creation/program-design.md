@@ -502,6 +502,16 @@ realizes it.
   pending node carries the include patterns its ancestors matched, so an
   ignored entry under a matched but unignored folder still counts as included;
   `ignoredExcludedCount` counts only ignored exclusions.
+- **Ignored subtree pruning.** Before the ordinary descriptor walker descends
+  into an ignored directory, the planner may exclude it when captured `HEAD`
+  and index paths and registered same-repository worktree roots prove no kept
+  path at or below it. An ignored parent containing a protected path is walked;
+  wholly ignored sibling directories can be pruned. The planner uses the
+  existing libgit2 ignore session, with inherited exclusion inside an ignored
+  parent. Missing registration or ignore evidence falls back to the full walk.
+  Git root markers, opaque Git directories, and configured includes disable
+  pruning at their relevant boundaries. The planner carries the exact pruned
+  boundary list into the writer; a nonempty list makes the excluded count null.
 - **Reset checkout.** `WorktreeForkResetCheckout` opens the destination, reads
   the rebuilt index, and runs `git_checkout_tree` with `GIT_CHECKOUT_FORCE` and
   `baseline_index` set to that index. libgit2 trusts an entry's cached stats

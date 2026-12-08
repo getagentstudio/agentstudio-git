@@ -264,9 +264,10 @@ struct GitWorktreeForkCopyRulesReviewIntegrationTests {
         try fixture.write("cache/nested/b", "b")
         try FileManager.default.createDirectory(
             at: fixture.source.appending(path: "cache/empty"), withIntermediateDirectories: true)
-        let result = try await fork(fixture, patterns: [])
+        let result = try await fork(fixture, patterns: ["unrelated/"])
         #expect(!GitWorktreeForkFileProbe.exists(fixture.destination().appending(path: "cache")))
         #expect(try report(result).ignoredExcludedCount == 5)
+        #expect(try report(result).ignoredPrunedSubtrees.isEmpty)
     }
 
     @Test(
@@ -289,7 +290,8 @@ struct GitWorktreeForkCopyRulesReviewIntegrationTests {
         let result = try await fork(fixture, patterns: [])
 
         #expect(try report(result).nestedWorktreesSkipped == (sameRepository ? ["nested"] : []))
-        #expect(try report(result).ignoredExcludedCount == (ignored ? 3 : 0))
+        #expect(try report(result).ignoredExcludedCount == (ignored ? nil : 0))
+        #expect(try report(result).ignoredPrunedSubtrees == (ignored ? ["ignored"] : []))
         let destinationGitfile = fixture.destination().appending(path: "\(nestedPath)/.git")
         switch scenario {
         case .sameRepository, .ignoredIndependent:
@@ -320,7 +322,8 @@ struct GitWorktreeForkCopyRulesReviewIntegrationTests {
         #expect(try report(result).nestedWorktreesSkipped.isEmpty)
         if ignored {
             #expect(!GitWorktreeForkFileProbe.exists(fixture.destination().appending(path: "ignored")))
-            #expect(try report(result).ignoredExcludedCount == 3)
+            #expect(try report(result).ignoredExcludedCount == nil)
+            #expect(try report(result).ignoredPrunedSubtrees == ["ignored"])
         } else {
             // libgit2 cannot open reftable administration, and the fork never tries: it is copied as content.
             let destinationHead = fixture.destination().appending(path: "\(nestedPath)/.git/HEAD")
@@ -355,8 +358,9 @@ struct GitWorktreeForkCopyRulesReviewIntegrationTests {
                     bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
                 }
             } == 0)
-        let result = try await fork(fixture, patterns: [])
+        let result = try await fork(fixture, patterns: ["unrelated/"])
         #expect(try report(result).ignoredExcludedCount == 1)  // the directory, never the socket
+        #expect(try report(result).ignoredPrunedSubtrees.isEmpty)
         #expect(!GitWorktreeForkFileProbe.exists(fixture.destination().appending(path: "cache")))
     }
 

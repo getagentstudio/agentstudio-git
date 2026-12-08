@@ -7,6 +7,16 @@ if [ "$#" -gt 0 ]; then
   swift_test_arguments=("$@")
 fi
 
+if [ "${AGENTSTUDIO_GIT_TEST_SHARD+x}" = x ]; then
+  case "$AGENTSTUDIO_GIT_TEST_SHARD" in
+    0|1) ;;
+    *)
+      echo "AGENTSTUDIO_GIT_TEST_SHARD must be 0 or 1 when set" >&2
+      exit 64
+      ;;
+  esac
+fi
+
 suites=(
   GitWireEnumSnapshotTests
   GitBranchIntegrationContractTests
@@ -110,7 +120,11 @@ suites=(
   AgentStudioCompatibilityGateTests
 )
 
-for suite in "${suites[@]}"; do
+for suite_index in "${!suites[@]}"; do
+  if [ "${AGENTSTUDIO_GIT_TEST_SHARD+x}" = x ] && [ "$((suite_index % 2))" -ne "$AGENTSTUDIO_GIT_TEST_SHARD" ]; then
+    continue
+  fi
+  suite="${suites[$suite_index]}"
   echo "--- swift test filter: ${suite} ---"
   if [ "${#swift_test_arguments[@]}" -gt 0 ]; then
     bash "$ROOT_DIR/scripts/run-swift-test-filter.sh" "${swift_test_arguments[@]}" "$suite"
