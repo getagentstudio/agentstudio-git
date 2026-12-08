@@ -26,10 +26,6 @@ jobs:
         timeout-minutes: 12
         run: mise run test-asan
 
-      - name: Run ThreadSanitizer tests
-        timeout-minutes: 12
-        run: mise run test-tsan
-
       - name: Verify downstream package consumer
         run: bash scripts/verify-package-consumer.sh
 
@@ -40,3 +36,24 @@ jobs:
       - name: Verify AgentStudio compatibility
         if: ${{ env.AGENTSTUDIO_GIT_AGENTSTUDIO_PATH != '' }}
         run: bash scripts/verify-agentstudio-compatibility.sh
+
+  thread-sanitizer:
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    env:
+      AGENTSTUDIO_GIT_TEST_SHARD: ${{ matrix.shard }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install tooling
+        run: brew install mise cmake swift-format swiftlint
+
+      - name: Run ThreadSanitizer tests
+        timeout-minutes: 12
+        run: mise run test-tsan
