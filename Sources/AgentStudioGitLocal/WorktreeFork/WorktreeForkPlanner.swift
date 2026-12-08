@@ -74,26 +74,18 @@ struct WorktreeForkPlanner: Sendable {
             let filesystem: WorktreeForkFilesystemPlan
             let ignoredIncludedPatterns: [String]
             let ignoredExcludedCount: Int
+            let ignoredPrunedSubtrees: [String]
             let nestedWorktreesSkipped: [String]
             let changesOnly: WorktreeForkChangesOnlyPlan?
             let nestedGitEntryPaths: [String]
             let gitDirectoryCandidatePaths: [String]
             if request.materialization == .copyOnWrite {
-                let walkedFilesystem = try WorktreeForkSourceWalker(cancellation: cancellation)
-                    .walk(sourceRootDescriptor: sourceRootDescriptor)
-                let filtered = try WorktreeForkCopyFilter(cancellation: cancellation).apply(
-                    .init(
-                        filesystem: walkedFilesystem,
-                        sourceRoot: sourceRoot,
-                        sourceCommonDirectory: gitCapture.commonDirectory,
-                        sourceGitDirectory: gitCapture.sourceGitDirectory,
-                        capturedHead: gitCapture.capturedHead,
-                        copyRules: request.copyRules,
-                        resetsToStart: gitCapture.start != gitCapture.capturedHead
-                    ))
+                let (filtered, prunedSubtrees) = try planCopyOnWriteFilesystem(
+                    preflight: preflight, sourceRootDescriptor: sourceRootDescriptor)
                 filesystem = filtered.filesystem
                 ignoredIncludedPatterns = filtered.ignoredIncludedPatterns
                 ignoredExcludedCount = filtered.ignoredExcludedCount
+                ignoredPrunedSubtrees = prunedSubtrees
                 nestedWorktreesSkipped = filtered.nestedWorktreesSkipped
                 nestedGitEntryPaths = filesystem.nestedGitEntryPaths
                 gitDirectoryCandidatePaths = filesystem.gitDirectoryCandidatePaths
@@ -102,6 +94,7 @@ struct WorktreeForkPlanner: Sendable {
                 filesystem = .empty
                 ignoredIncludedPatterns = []
                 ignoredExcludedCount = 0
+                ignoredPrunedSubtrees = []
                 nestedWorktreesSkipped = []
                 nestedGitEntryPaths = []
                 gitDirectoryCandidatePaths = []
@@ -149,6 +142,7 @@ struct WorktreeForkPlanner: Sendable {
                 filesystem: plannedFilesystem,
                 ignoredIncludedPatterns: ignoredIncludedPatterns,
                 ignoredExcludedCount: ignoredExcludedCount,
+                ignoredPrunedSubtrees: ignoredPrunedSubtrees,
                 nestedWorktreesSkipped: nestedWorktreesSkipped,
                 changesOnly: changesOnly,
                 gitTopology: gitTopology
@@ -158,6 +152,31 @@ struct WorktreeForkPlanner: Sendable {
             close(sourceRootDescriptor)
             throw error
         }
+    }
+
+    private func planCopyOnWriteFilesystem(
+        preflight: WorktreeForkPreflight,
+        sourceRootDescriptor: Int32
+    ) throws(GitWorktreeForkError) -> (WorktreeForkCopyFilter.Result, [String]) {
+        let request = preflight.request
+        let gitCapture = preflight.gitCapture
+        let walked = try WorktreeForkIgnoredSubtreePruner(cancellation: cancellation).walk(
+            sourceRootDescriptor: sourceRootDescriptor,
+            sourceRoot: preflight.sourceRoot,
+            sourceGitDirectory: gitCapture.sourceGitDirectory,
+            capturedHead: gitCapture.capturedHead,
+            copyRules: request.copyRules)
+        let filtered = try WorktreeForkCopyFilter(cancellation: cancellation).apply(
+            .init(
+                filesystem: walked.filesystem,
+                sourceRoot: preflight.sourceRoot,
+                sourceCommonDirectory: gitCapture.commonDirectory,
+                sourceGitDirectory: gitCapture.sourceGitDirectory,
+                capturedHead: gitCapture.capturedHead,
+                copyRules: request.copyRules,
+                resetsToStart: gitCapture.start != gitCapture.capturedHead
+            ))
+        return (filtered, walked.ignoredPrunedSubtrees)
     }
 
     private func planGitTopology(

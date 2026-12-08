@@ -142,6 +142,39 @@ struct GitWorktreeForkContractTests {
         #expect(decodedReport.normalizedEntries.map(\.relativePath) == ["bin/tool", "shared/data"])
     }
 
+    @Test("pruned ignored subtrees round-trip with a null count and reject contradictory wire shapes")
+    func prunedIgnoredSubtreesUseNullCount() throws {
+        let report = GitWorktreeMaterializationReport(
+            clonedRegularFileCount: 1, createdDirectoryCount: 1, recreatedSymbolicLinkCount: 0,
+            preservedHardLinkCount: 0, preservedGitRepositoryCount: 0, recreatedFIFOCount: 0,
+            logicalRegularFileBytes: 4, skippedEntries: [], normalizedEntries: [], ignoredIncludedPatterns: [],
+            ignoredExcludedCount: nil, ignoredPrunedSubtrees: ["tmp/cache", "tmp/generated"],
+            nestedWorktreesSkipped: [], sourceState: .asIs, submodulesNotAtStart: [], largeFiles: nil)
+        let encoded = try sortedEncoder().encode(GitWorktreeMaterializationResult.copyOnWrite(report))
+        let json = try #require(jsonText(encoded))
+
+        #expect(json.contains(#""ignoredExcludedCount":null"#))
+        #expect(json.contains(#""ignoredPrunedSubtrees":["tmp/cache","tmp/generated"]"#))
+        #expect(try JSONDecoder().decode(GitWorktreeMaterializationResult.self, from: encoded) == .copyOnWrite(report))
+        for badJSON in [
+            json.replacingOccurrences(of: #""ignoredExcludedCount":null"#, with: #""ignoredExcludedCount":0"#),
+            json.replacingOccurrences(
+                of: #""ignoredPrunedSubtrees":["tmp/cache","tmp/generated"]"#,
+                with: #""ignoredPrunedSubtrees":[]"#),
+            json.replacingOccurrences(
+                of: #""ignoredPrunedSubtrees":["tmp/cache","tmp/generated"]"#,
+                with: #""ignoredPrunedSubtrees":["tmp/generated","tmp/cache"]"#),
+            json.replacingOccurrences(
+                of: #""ignoredPrunedSubtrees":["tmp/cache","tmp/generated"]"#,
+                with: #""ignoredPrunedSubtrees":["../cache"]"#),
+            json.replacingOccurrences(of: #""ignoredPrunedSubtrees":["tmp/cache","tmp/generated"]"#, with: ""),
+        ] {
+            #expect(throws: DecodingError.self) {
+                _ = try JSONDecoder().decode(GitWorktreeMaterializationResult.self, from: Data(badJSON.utf8))
+            }
+        }
+    }
+
     @Test("a reset report carries its source state, submodules not at the start, and its fill")
     func resetReportCarriesSourceStateSubmodulesAndFill() throws {
         // Arrange

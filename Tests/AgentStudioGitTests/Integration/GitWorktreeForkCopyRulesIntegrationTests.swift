@@ -2,8 +2,142 @@ import AgentStudioGit
 import Foundation
 import Testing
 
+@testable import AgentStudioGitLocal
+
 @Suite("Git worktree fork copy rules integration", .serialized)
 struct GitWorktreeForkCopyRulesIntegrationTests {
+    @Test("an ignored root is pruned before its descendants are planned")
+    func ignoredRootIsPrunedBeforeDescendantsArePlanned() async throws {
+        let fixture = try GitWorktreeForkFixture.make(prefix: "agentstudio-git-fork-pruned-root")
+        defer { fixture.remove() }
+        try fixture.write(".gitignore", "cache/\n")
+        try fixture.git.run("add", ".gitignore")
+        try fixture.git.run("commit", "-qm", "ignore cache")
+        for entry in 0..<200 {
+            try fixture.write("cache/entry-\(entry).txt", "ignored\n")
+        }
+        let rules = GitWorktreeCopyRules(ignoredPaths: .copyMatching([]))
+        let cancellation = WorktreeForkCancellation()
+        let planner = WorktreeForkPlanner(
+            runtime: .shared, hostFacts: .live, cancellation: cancellation)
+        let prepared = try planner.plan(planner.preflight(fixture.request(copyRules: rules)))
+        defer { close(prepared.sourceRootDescriptor) }
+
+        let result = try await LibGit2AgentStudioGitLocalClient().forkWorktree(
+            fixture.request(copyRules: rules))
+
+        #expect(prepared.plan.ignoredPrunedSubtrees == ["cache"])
+        #expect(!prepared.plan.filesystem.directories.contains { $0.relativePath == "cache" })
+        #expect(!prepared.plan.filesystem.allPlannedLeaves.contains { $0.relativePath.hasPrefix("cache/") })
+        #expect(!GitWorktreeForkFileProbe.exists(fixture.destination().appending(path: "cache")))
+        guard case .copyOnWrite(let report) = result.materialization else {
+            Issue.record("expected copy-on-write report")
+            return
+        }
+        #expect(report.ignoredPrunedSubtrees == ["cache"])
+        #expect(report.ignoredExcludedCount == nil)
+    }
+
+    @Test("an ignored child is pruned beside a tracked island under an ignored parent")
+    func ignoredChildBesideTrackedIslandIsPruned() async throws {
+        let fixture = try GitWorktreeForkFixture.make(prefix: "agentstudio-git-fork-tracked-island")
+        defer { fixture.remove() }
+        try fixture.write(".gitignore", "/tmp/\n")
+        try fixture.write("tmp/keep.txt", "tracked bytes\n")
+        try fixture.git.run("add", ".gitignore")
+        try fixture.git.run("add", "-f", "tmp/keep.txt")
+        try fixture.git.run("commit", "-qm", "track island")
+        for entry in 0..<200 {
+            try fixture.write("tmp/cache/entry-\(entry).txt", "ignored\n")
+        }
+        let rules = GitWorktreeCopyRules(ignoredPaths: .copyMatching([]))
+        let cancellation = WorktreeForkCancellation()
+        let planner = WorktreeForkPlanner(runtime: .shared, hostFacts: .live, cancellation: cancellation)
+        let prepared = try planner.plan(planner.preflight(fixture.request(copyRules: rules)))
+        defer { close(prepared.sourceRootDescriptor) }
+
+        let result = try await LibGit2AgentStudioGitLocalClient().forkWorktree(fixture.request(copyRules: rules))
+
+        #expect(prepared.plan.ignoredPrunedSubtrees == ["tmp/cache"])
+        #expect(prepared.plan.filesystem.directories.contains { $0.relativePath == "tmp" })
+        #expect(!prepared.plan.filesystem.directories.contains { $0.relativePath == "tmp/cache" })
+        #expect(!prepared.plan.filesystem.allPlannedLeaves.contains { $0.relativePath.hasPrefix("tmp/cache/") })
+        #expect(
+            try String(contentsOf: fixture.destination().appending(path: "tmp/keep.txt"), encoding: .utf8)
+                == "tracked bytes\n")
+        #expect(!GitWorktreeForkFileProbe.exists(fixture.destination().appending(path: "tmp/cache")))
+        guard case .copyOnWrite(let report) = result.materialization else {
+            Issue.record("expected copy-on-write report")
+            return
+        }
+        #expect(report.ignoredPrunedSubtrees == ["tmp/cache"])
+        #expect(report.ignoredExcludedCount == nil)
+    }
+
+    @Test("a registered worktree keeps its ignored parent walk while a sibling cache is pruned")
+    func registeredWorktreeProtectsIgnoredParent() async throws {
+        let fixture = try GitWorktreeForkFixture.make(prefix: "agentstudio-git-fork-registered-island")
+        defer { fixture.remove() }
+        try fixture.write(".gitignore", "/tmp/\n")
+        try fixture.git.run("add", ".gitignore")
+        try fixture.git.run("commit", "-qm", "ignore tmp")
+        try FileManager.default.createDirectory(
+            at: fixture.source.appending(path: "tmp"), withIntermediateDirectories: true)
+        let nested = fixture.source.appending(path: "tmp/nested")
+        try fixture.git.run("worktree", "add", "-q", "-b", "nested-copy", nested.path)
+        for entry in 0..<100 {
+            try fixture.write("tmp/cache/entry-\(entry).txt", "ignored\n")
+        }
+
+        let result = try await LibGit2AgentStudioGitLocalClient().forkWorktree(
+            fixture.request(copyRules: .init(ignoredPaths: .copyMatching([]))))
+
+        guard case .copyOnWrite(let report) = result.materialization else {
+            Issue.record("expected copy-on-write report")
+            return
+        }
+        #expect(report.ignoredPrunedSubtrees == ["tmp/cache"])
+        #expect(report.nestedWorktreesSkipped == ["tmp/nested"])
+        #expect(!GitWorktreeForkFileProbe.exists(fixture.destination().appending(path: "tmp/cache")))
+        #expect(!GitWorktreeForkFileProbe.exists(fixture.destination().appending(path: "tmp/nested")))
+        #expect(GitWorktreeForkFileProbe.exists(nested.appending(path: ".git")))
+    }
+
+    @Test("reset forks prune excluded cache siblings while restoring the selected start")
+    func resetForkPrunesIgnoredCacheSibling() async throws {
+        let fixture = try GitWorktreeForkFixture.make(prefix: "agentstudio-git-fork-reset-pruned")
+        defer { fixture.remove() }
+        try fixture.write(".gitignore", "/tmp/\n")
+        try fixture.write("tmp/keep.txt", "start bytes\n")
+        try fixture.git.run("add", ".gitignore")
+        try fixture.git.run("add", "-f", "tmp/keep.txt")
+        try fixture.git.run("commit", "-qm", "start")
+        let start = try fixture.blobID("HEAD", at: fixture.source)
+        try fixture.write("tmp/keep.txt", "source bytes\n")
+        try fixture.git.run("add", "-f", "tmp/keep.txt")
+        try fixture.git.run("commit", "-qm", "source")
+        for entry in 0..<100 {
+            try fixture.write("tmp/cache/entry-\(entry).txt", "ignored\n")
+        }
+
+        let result = try await LibGit2AgentStudioGitLocalClient().forkWorktree(
+            fixture.request(
+                mode: .detached(start: .commit(start)),
+                copyRules: .init(ignoredPaths: .copyMatching([]))))
+
+        guard case .copyOnWrite(let report) = result.materialization else {
+            Issue.record("expected copy-on-write report")
+            return
+        }
+        #expect(report.sourceState == .reset)
+        #expect(report.ignoredPrunedSubtrees == ["tmp/cache"])
+        #expect(report.ignoredExcludedCount == nil)
+        #expect(
+            try String(contentsOf: fixture.destination().appending(path: "tmp/keep.txt"), encoding: .utf8)
+                == "start bytes\n")
+        #expect(!GitWorktreeForkFileProbe.exists(fixture.destination().appending(path: "tmp/cache")))
+    }
+
     @Test("an ignored directory is copied by a direct pattern and by an ancestor pattern")
     func ignoredDirectoryMatchesDirectAndAncestorPatterns() async throws {
         for (patterns, destinationName) in [(["cache/"], "direct"), (["build/"], "ancestor")] {

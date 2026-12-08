@@ -168,6 +168,18 @@ An entry MUST NOT be described as skipped when its destination node exists.
 Paths in reports and errors MUST not be absolute unless the public input path
 itself is the failing value.
 
+With empty ignored-path includes, a copy-on-write fork MAY skip enumerating an
+ignored directory whose captured `HEAD`, source index, and registered same-repository
+worktree roots prove that no path inside it must be kept. It may descend through
+an ignored parent to retain tracked or registered-worktree paths while skipping
+excluded sibling subtrees. The report then lists the skipped directory boundaries
+as sorted repository-relative `ignoredPrunedSubtrees` and encodes
+`ignoredExcludedCount: null`: the number of unseen descendants is unknown.
+When no subtree is pruned, the roots field is omitted and the count remains the
+exact integer from the full walk. The report does not claim to identify individual
+entries inside pruned subtrees; failure observation likewise does not extend to
+their unseen entries. Nonempty include rules retain full enumeration.
+
 ## Eligibility and preconditions
 
 The operation MUST reject without mutation unless all of these are true:
